@@ -3,6 +3,23 @@ import { Server } from '../../bin/server';
 import { MOCKMISSIONS } from '../../bin/data/mockmissions';
 import { SOCKET_MISSION_UPDATE } from "../../shared/constants.sockets";
 
+const parseReturnedTime = (value: any): Date | null => {
+    if (value === undefined || value === null) {
+        return null;
+    }
+    if (typeof value === 'string' && value.trim() === '') {
+        return null;
+    }
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value;
+    }
+    if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) {
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+};
+
 export class MissionController {
 
     public static init(): void { }
@@ -16,9 +33,11 @@ export class MissionController {
         const iccMissionCode = typeof rawCode === 'string'
             ? rawCode.trim()
             : (rawCode ?? '');
+        const returnedTime = parseReturnedTime(missions?.returnedTime);
         const newMission = new Mission({
             ...missions,
             iccMissionCode,
+            returnedTime,
         });
         newMission.save(() => {
             MissionController.emitOnMissionChanges();
@@ -47,6 +66,38 @@ export class MissionController {
                 changes.iccMissionCode = '';
             } else if (typeof changes.iccMissionCode === 'string') {
                 changes.iccMissionCode = changes.iccMissionCode.trim();
+            }
+        }
+
+        const hasReturnedTime =
+            Object.prototype.hasOwnProperty.call(changes, 'returnedTime') &&
+            changes.returnedTime !== undefined;
+
+        if (hasReturnedTime) {
+            const rawReturnedTime = changes.returnedTime;
+            if (
+                rawReturnedTime === null ||
+                (typeof rawReturnedTime === 'string' && rawReturnedTime.trim() === '')
+            ) {
+                changes.returnedTime = null;
+            } else {
+                const parsedReturnedTime = parseReturnedTime(rawReturnedTime);
+                if (parsedReturnedTime) {
+                    changes.returnedTime = parsedReturnedTime;
+                } else {
+                    delete changes.returnedTime;
+                }
+            }
+        } else {
+            delete changes.returnedTime;
+            if (
+                typeof changes.status === 'string' &&
+                changes.status.trim().toLowerCase() === 'returned'
+            ) {
+                const existing = await Mission.findOne(target);
+                if (!existing || !existing.returnedTime) {
+                    changes.returnedTime = new Date();
+                }
             }
         }
 

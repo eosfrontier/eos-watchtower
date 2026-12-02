@@ -17,6 +17,7 @@ export interface IMission extends mongoose.Document {
     status?: string;
     iccMissionCode?: string;
     departureTime: Date;
+    returnedTime?: Date | null;
     delayed: boolean;
     editcounter: number;
 };
@@ -36,6 +37,7 @@ export const MissionSchema = new mongoose.Schema({
     status: { type: String, default: '' },
     iccMissionCode: { type: String, required: false, default: '', trim: true },
     departureTime: { type: Date },
+    returnedTime: { type: Date, required: false, default: null },
     delayed: { type: Boolean },
     editcounter: { type: Number },
 });

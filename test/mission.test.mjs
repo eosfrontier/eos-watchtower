@@ -91,6 +91,10 @@ function createMissionTestHarness() {
                     if (idx >= 0) docs.splice(idx, 1);
                     if (cb) cb();
                 }
+                static async findOne(query) {
+                    const doc = docs.find((d) => d._id === query._id);
+                    return doc ? hydrate(doc) : null;
+                }
                 static async findOneAndUpdate(target, changes, _opts, cb) {
                     const doc = docs.find((d) => d._id === target._id);
                     assert.ok(doc, `Mission not found for _id=${target._id}`);
@@ -149,6 +153,13 @@ function createMissionTestHarness() {
     });
     routesMod.MissionRoutes.getRoutes();
 
+    const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
+
+    const postUpdate = async (body) => {
+        routes['POST /update']({ body }, {});
+        await flushAsync();
+    };
+
     const getAll = async () => {
         let payload = null;
         await routes['GET /']({}, { json: (data) => { payload = data; }, status: () => {} });
@@ -160,6 +171,7 @@ function createMissionTestHarness() {
         emittedEvents,
         schemaDef,
         routes,
+        postUpdate,
         getAll,
     };
 }
@@ -264,7 +276,7 @@ test('POST /api/missions/update updates, clears, and preserves iccMissionCode wh
     assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
 });
 
-test('GET /api/missions/ loads legacy MongoDB mission documents without iccMissionCode cleanly', async () => {
+test('GET /api/missions/ loads legacy MongoDB mission documents without iccMissionCode or returnedTime cleanly', async () => {
     const { docs, getAll } = createMissionTestHarness();
 
     docs.push({
@@ -280,4 +292,107 @@ test('GET /api/missions/ loads legacy MongoDB mission documents without iccMissi
     assert.equal(all.length, 1);
     assert.equal(all[0].title, 'Legacy Mission');
     assert.equal(all[0].iccMissionCode, '');
+    assert.equal(all[0].returnedTime, null);
+});
+
+test('MissionSchema defines returnedTime as optional Date defaulting to null', () => {
+    const { schemaDef } = createMissionTestHarness();
+    assert.deepEqual(schemaDef.returnedTime, {
+        type: Date,
+        required: false,
+        default: null,
+    });
+});
+
+test('POST /api/missions/new parses valid returnedTime and defaults omitted/null/empty/invalid to null', async () => {
+    const { routes, docs, emittedEvents, getAll } = createMissionTestHarness();
+    const iso = '2026-12-02T14:30:00.000Z';
+    const epochMs = Date.parse('2026-12-02T15:00:00.000Z');
+
+    routes['POST /new']({
+        body: { priority: 1, creationtimestamp: 1000, title: 'Omitted' },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 2, creationtimestamp: 1001, title: 'Null', returnedTime: null },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 3, creationtimestamp: 1002, title: 'Empty', returnedTime: '' },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 4, creationtimestamp: 1003, title: 'ISO', returnedTime: iso },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 5, creationtimestamp: 1004, title: 'Epoch', returnedTime: epochMs },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 6, creationtimestamp: 1005, title: 'Invalid', returnedTime: 'not-a-date' },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 7, creationtimestamp: 1006, title: 'Bool', returnedTime: true },
+    }, {});
+
+    assert.equal(docs[0].returnedTime, null);
+    assert.equal(docs[1].returnedTime, null);
+    assert.equal(docs[2].returnedTime, null);
+    assert.ok(docs[3].returnedTime instanceof Date);
+    assert.equal(docs[3].returnedTime.toISOString(), iso);
+    assert.ok(docs[4].returnedTime instanceof Date);
+    assert.equal(docs[4].returnedTime.getTime(), epochMs);
+    assert.equal(docs[5].returnedTime, null);
+    assert.equal(docs[6].returnedTime, null);
+
+    const all = await getAll();
+    assert.equal(all[0].returnedTime, null);
+    assert.equal(all[3].returnedTime.toISOString(), iso);
+    assert.equal(emittedEvents.length, 7);
+    assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
+});
+
+test('POST /api/missions/update sets, clears, preserves, and applies Returned fallback for returnedTime', async () => {
+    const { routes, docs, emittedEvents, postUpdate, getAll } = createMissionTestHarness();
+    const returnedIso = '2026-12-02T14:45:00.000Z';
+
+    routes['POST /new']({
+        body: { priority: 1, creationtimestamp: 1000, title: 'Mission Beta', status: 'Departed' },
+    }, {});
+    assert.equal(docs[0].returnedTime, null);
+
+    // Update to Returned with explicit returnedTime ISO string
+    await postUpdate({ _id: 1, status: 'Returned', returnedTime: returnedIso });
+    assert.ok(docs[0].returnedTime instanceof Date);
+    assert.equal(docs[0].returnedTime.toISOString(), returnedIso);
+    assert.equal(docs[0].status, 'Returned');
+
+    // Older client omits returnedTime on unrelated update -> preserves existing returnedTime
+    await postUpdate({ _id: 1, title: 'Mission Beta Updated' });
+    assert.equal(docs[0].returnedTime.toISOString(), returnedIso);
+
+    // Older client resends status: 'Returned' without returnedTime -> preserves existing returnedTime
+    await postUpdate({ _id: 1, status: 'Returned', title: 'Mission Beta Still Returned' });
+    assert.equal(docs[0].returnedTime.toISOString(), returnedIso);
+
+    // Invalid non-empty returnedTime does not overwrite with Invalid Date
+    await postUpdate({ _id: 1, returnedTime: 'not-a-valid-date' });
+    assert.equal(docs[0].returnedTime.toISOString(), returnedIso);
+
+    // Clear returnedTime back to null when status changes away from Returned
+    await postUpdate({ _id: 1, status: 'Departed', returnedTime: null });
+    assert.equal(docs[0].status, 'Departed');
+    assert.equal(docs[0].returnedTime, null);
+
+    // Defensive fallback: status set to 'returned' (case-insensitive) with returnedTime omitted -> sets new Date()
+    const beforeMs = Date.now();
+    await postUpdate({ _id: 1, status: '  returned  ' });
+    const afterMs = Date.now();
+    assert.ok(docs[0].returnedTime instanceof Date);
+    assert.ok(docs[0].returnedTime.getTime() >= beforeMs && docs[0].returnedTime.getTime() <= afterMs);
+
+    // Clearing with empty string '' resets returnedTime to null
+    await postUpdate({ _id: 1, status: 'Planned', returnedTime: '' });
+    assert.equal(docs[0].returnedTime, null);
+
+    const all = await getAll();
+    assert.equal(all[0].returnedTime, null);
+    assert.equal(emittedEvents.length, 8);
+    assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
 });

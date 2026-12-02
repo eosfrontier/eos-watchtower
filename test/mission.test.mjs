@@ -276,7 +276,7 @@ test('POST /api/missions/update updates, clears, and preserves iccMissionCode wh
     assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
 });
 
-test('GET /api/missions/ loads legacy MongoDB mission documents without iccMissionCode or returnedTime cleanly', async () => {
+test('GET /api/missions/ loads legacy MongoDB mission documents without optional fields cleanly', async () => {
     const { docs, getAll } = createMissionTestHarness();
 
     docs.push({
@@ -292,6 +292,8 @@ test('GET /api/missions/ loads legacy MongoDB mission documents without iccMissi
     assert.equal(all.length, 1);
     assert.equal(all[0].title, 'Legacy Mission');
     assert.equal(all[0].iccMissionCode, '');
+    assert.equal(all[0].pilot1, '');
+    assert.equal(all[0].pilot2, '');
     assert.equal(all[0].returnedTime, null);
 });
 
@@ -394,5 +396,114 @@ test('POST /api/missions/update sets, clears, preserves, and applies Returned fa
     const all = await getAll();
     assert.equal(all[0].returnedTime, null);
     assert.equal(emittedEvents.length, 8);
+    assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
+});
+
+test('MissionSchema defines pilot1 and pilot2 as optional trimmed strings defaulting to empty string', () => {
+    const { schemaDef } = createMissionTestHarness();
+    assert.deepEqual(schemaDef.pilot1, {
+        type: String,
+        required: false,
+        default: '',
+        trim: true,
+    });
+    assert.deepEqual(schemaDef.pilot2, {
+        type: String,
+        required: false,
+        default: '',
+        trim: true,
+    });
+});
+
+test('POST /api/missions/new persists trimmed pilot1/pilot2 and defaults omitted/undefined/null to empty string', async () => {
+    const { routes, docs, emittedEvents, getAll } = createMissionTestHarness();
+
+    routes['POST /new']({
+        body: {
+            priority: 1,
+            creationtimestamp: 1000,
+            title: 'With Pilots',
+            shuttle: 'Apollo',
+            pilot1: '  Lt. Vance  ',
+            pilot2: '  Ens. Kael  ',
+        },
+    }, {});
+    routes['POST /new']({
+        body: { priority: 2, creationtimestamp: 1001, title: 'Omitted Pilots' },
+    }, {});
+    routes['POST /new']({
+        body: {
+            priority: 3,
+            creationtimestamp: 1002,
+            title: 'Undefined And Null Pilots',
+            pilot1: undefined,
+            pilot2: null,
+        },
+    }, {});
+
+    assert.equal(docs[0].pilot1, 'Lt. Vance');
+    assert.equal(docs[0].pilot2, 'Ens. Kael');
+    assert.equal(docs[1].pilot1, '');
+    assert.equal(docs[1].pilot2, '');
+    assert.equal(docs[2].pilot1, '');
+    assert.equal(docs[2].pilot2, '');
+
+    const all = await getAll();
+    assert.deepEqual(
+        all.map((m) => [m.pilot1, m.pilot2]),
+        [
+            ['Lt. Vance', 'Ens. Kael'],
+            ['', ''],
+            ['', ''],
+        ]
+    );
+    assert.equal(emittedEvents.length, 3);
+    assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
+});
+
+test('POST /api/missions/update updates, clears, and preserves pilot1 and pilot2 when omitted', async () => {
+    const { routes, docs, emittedEvents, postUpdate, getAll } = createMissionTestHarness();
+
+    routes['POST /new']({
+        body: {
+            priority: 1,
+            creationtimestamp: 1000,
+            title: 'Shuttle Run',
+            shuttle: 'Hermes',
+            pilot1: 'Pilot One',
+            pilot2: 'Pilot Two',
+        },
+    }, {});
+
+    // Omitting pilot1 and pilot2 (older client) preserves both
+    await postUpdate({ _id: 1, title: 'Shuttle Run Renamed' });
+    assert.equal(docs[0].pilot1, 'Pilot One');
+    assert.equal(docs[0].pilot2, 'Pilot Two');
+
+    // Sending undefined preserves existing value while updating the other pilot
+    await postUpdate({ _id: 1, pilot1: undefined, pilot2: '  Pilot Two Updated  ' });
+    assert.equal(docs[0].pilot1, 'Pilot One');
+    assert.equal(docs[0].pilot2, 'Pilot Two Updated');
+
+    // Updating pilot1 alone preserves pilot2
+    await postUpdate({ _id: 1, pilot1: '  Cmdr. Sol  ' });
+    assert.equal(docs[0].pilot1, 'Cmdr. Sol');
+    assert.equal(docs[0].pilot2, 'Pilot Two Updated');
+
+    // Clearing both back to '' (e.g. unassigned or non-shuttle travel method)
+    await postUpdate({ _id: 1, shuttle: 'On Foot', pilot1: '', pilot2: '   ' });
+    assert.equal(docs[0].pilot1, '');
+    assert.equal(docs[0].pilot2, '');
+
+    // Assign again then clear via null -> ''
+    await postUpdate({ _id: 1, pilot1: 'Pilot A', pilot2: 'Pilot B' });
+    await postUpdate({ _id: 1, pilot1: null, pilot2: null });
+    assert.equal(docs[0].pilot1, '');
+    assert.equal(docs[0].pilot2, '');
+
+    const all = await getAll();
+    assert.equal(all[0].pilot1, '');
+    assert.equal(all[0].pilot2, '');
+    assert.equal(emittedEvents.length, 7);
     assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
 });

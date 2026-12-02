@@ -3,6 +3,15 @@ import { Server } from '../../bin/server';
 import { MOCKMISSIONS } from '../../bin/data/mockmissions';
 import { SOCKET_MISSION_UPDATE } from "../../shared/constants.sockets";
 
+const OPTIONAL_TRIMMED_STRING_FIELDS = ['iccMissionCode', 'pilot1', 'pilot2'];
+
+const normalizeOptionalString = (value: any): string => {
+    if (typeof value === 'string') {
+        return value.trim();
+    }
+    return value ?? '';
+};
+
 const parseReturnedTime = (value: any): Date | null => {
     if (value === undefined || value === null) {
         return null;
@@ -29,15 +38,12 @@ export class MissionController {
     }
 
     private static createMissionInDB(missions): void {
-        const rawCode = missions?.iccMissionCode;
-        const iccMissionCode = typeof rawCode === 'string'
-            ? rawCode.trim()
-            : (rawCode ?? '');
-        const returnedTime = parseReturnedTime(missions?.returnedTime);
         const newMission = new Mission({
             ...missions,
-            iccMissionCode,
-            returnedTime,
+            iccMissionCode: normalizeOptionalString(missions?.iccMissionCode),
+            pilot1: normalizeOptionalString(missions?.pilot1),
+            pilot2: normalizeOptionalString(missions?.pilot2),
+            returnedTime: parseReturnedTime(missions?.returnedTime),
         });
         newMission.save(() => {
             MissionController.emitOnMissionChanges();
@@ -59,13 +65,13 @@ export class MissionController {
         const changes = { ...mission }
         delete changes._id
 
-        if (Object.prototype.hasOwnProperty.call(changes, 'iccMissionCode')) {
-            if (changes.iccMissionCode === undefined) {
-                delete changes.iccMissionCode;
-            } else if (changes.iccMissionCode === null) {
-                changes.iccMissionCode = '';
-            } else if (typeof changes.iccMissionCode === 'string') {
-                changes.iccMissionCode = changes.iccMissionCode.trim();
+        for (const field of OPTIONAL_TRIMMED_STRING_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(changes, field)) {
+                if (changes[field] === undefined) {
+                    delete changes[field];
+                } else {
+                    changes[field] = normalizeOptionalString(changes[field]);
+                }
             }
         }
 

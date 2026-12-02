@@ -14,6 +14,7 @@ export interface IMission extends mongoose.Document {
     xo: string;
     icdate: string; // string? Yup. In-game date.
     shuttle: string;
+    status?: string;
     departureTime: Date;
     delayed: boolean;
     editcounter: number;
@@ -31,6 +32,7 @@ export const MissionSchema = new mongoose.Schema({
     xo: { type: String },
     icdate: { type: String },
     shuttle: { type: String },
+    status: { type: String, default: '' },
     departureTime: { type: Date },
     delayed: { type: Boolean },
     editcounter: { type: Number },

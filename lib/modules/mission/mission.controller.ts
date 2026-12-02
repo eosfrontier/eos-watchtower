@@ -12,7 +12,14 @@ export class MissionController {
     }
 
     private static createMissionInDB(missions): void {
-        const newMission = new Mission(missions);
+        const rawCode = missions?.iccMissionCode;
+        const iccMissionCode = typeof rawCode === 'string'
+            ? rawCode.trim()
+            : (rawCode ?? '');
+        const newMission = new Mission({
+            ...missions,
+            iccMissionCode,
+        });
         newMission.save(() => {
             MissionController.emitOnMissionChanges();
         });
@@ -32,6 +39,16 @@ export class MissionController {
         const target = { _id: mission._id }
         const changes = { ...mission }
         delete changes._id
+
+        if (Object.prototype.hasOwnProperty.call(changes, 'iccMissionCode')) {
+            if (changes.iccMissionCode === undefined) {
+                delete changes.iccMissionCode;
+            } else if (changes.iccMissionCode === null) {
+                changes.iccMissionCode = '';
+            } else if (typeof changes.iccMissionCode === 'string') {
+                changes.iccMissionCode = changes.iccMissionCode.trim();
+            }
+        }
 
         await Mission.findOneAndUpdate(target, changes, { 
             returnOriginal: false,

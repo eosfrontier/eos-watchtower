@@ -15,6 +15,10 @@ function loadTsModule(relPath, deps) {
     const js = stripTypeScriptTypes(normalized, { mode: 'transform' });
     let cjs = js
         .replace(
+            /import\s+(\w+)\s*,\s*\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"];?/g,
+            'const $1 = __imp("$3").default ?? __imp("$3"); const {$2} = __imp("$3");'
+        )
+        .replace(
             /import\s+(\w+)\s+from\s+['"]([^'"]+)['"];?/g,
             'const $1 = __imp("$2").default ?? __imp("$2");'
         )
@@ -47,11 +51,31 @@ function createMissionTestHarness() {
     let nextId = 1;
     let schemaDef = null;
 
-    // Mimics Mongoose strict schema persistence, trim setter, and default hydration
-    // (including Mongoose's real behavior where explicit null does NOT trigger default).
+    // Mimics Mongoose strict schema persistence, subdocument array schemas, trim setter,
+    // and default hydration (including Mongoose's real behavior where explicit null does NOT trigger default).
+    const hydrateSubdoc = (raw, subSchema) => {
+        const out = {};
+        for (const [key, spec] of Object.entries(subSchema.def)) {
+            const val = applySchemaField(raw ? raw[key] : undefined, spec);
+            if (spec && spec.required && (val === undefined || val === null || val === '')) {
+                throw new Error(`ValidationError: Path \`${key}\` is required.`);
+            }
+            if (val !== undefined) {
+                out[key] = val;
+            }
+        }
+        return out;
+    };
+
     const applySchemaField = (val, spec) => {
         if (val === undefined) {
-            return spec && 'default' in spec ? spec.default : undefined;
+            if (spec && 'default' in spec) {
+                return Array.isArray(spec.default) ? [...spec.default] : spec.default;
+            }
+            return undefined;
+        }
+        if (Array.isArray(spec?.type) && spec.type[0]?.def && Array.isArray(val)) {
+            return val.map((item) => hydrateSubdoc(item, spec.type[0]));
         }
         if (typeof val === 'string' && spec && spec.trim) {
             return val.trim();
@@ -72,8 +96,9 @@ function createMissionTestHarness() {
 
     const fakeMongoose = {
         Schema: class {
-            constructor(def) {
+            constructor(def, options) {
                 this.def = def;
+                this.options = options;
             }
         },
         model(_name, schema) {
@@ -101,7 +126,7 @@ function createMissionTestHarness() {
                     for (const [key, val] of Object.entries(changes)) {
                         if (key in schema.def) {
                             const spec = schema.def[key];
-                            doc[key] = typeof val === 'string' && spec && spec.trim ? val.trim() : val;
+                            doc[key] = applySchemaField(val, spec);
                         }
                     }
                     if (cb) cb();
@@ -146,6 +171,9 @@ function createMissionTestHarness() {
                     post: (handler) => {
                         routes[`POST ${routePath}`] = handler;
                     },
+                    put: (handler) => {
+                        routes[`PUT ${routePath}`] = handler;
+                    },
                 }),
             }),
         },
@@ -160,6 +188,11 @@ function createMissionTestHarness() {
         await flushAsync();
     };
 
+    const putUpdate = async (body) => {
+        routes['PUT /update']({ body }, {});
+        await flushAsync();
+    };
+
     const getAll = async () => {
         let payload = null;
         await routes['GET /']({}, { json: (data) => { payload = data; }, status: () => {} });
@@ -170,8 +203,10 @@ function createMissionTestHarness() {
         docs,
         emittedEvents,
         schemaDef,
+        missionMod,
         routes,
         postUpdate,
+        putUpdate,
         getAll,
     };
 }
@@ -294,6 +329,7 @@ test('GET /api/missions/ loads legacy MongoDB mission documents without optional
     assert.equal(all[0].iccMissionCode, '');
     assert.equal(all[0].pilot1, '');
     assert.equal(all[0].pilot2, '');
+    assert.deepEqual(all[0].shuttles, []);
     assert.equal(all[0].returnedTime, null);
 });
 
@@ -504,6 +540,147 @@ test('POST /api/missions/update updates, clears, and preserves pilot1 and pilot2
     const all = await getAll();
     assert.equal(all[0].pilot1, '');
     assert.equal(all[0].pilot2, '');
+    assert.equal(emittedEvents.length, 7);
+    assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
+});
+
+test('MissionSchema defines shuttles array with MissionShuttleSchema and defaults to empty array', () => {
+    const { schemaDef, missionMod } = createMissionTestHarness();
+    assert.equal(schemaDef.shuttles.required, false);
+    assert.deepEqual(schemaDef.shuttles.default, []);
+    assert.ok(Array.isArray(schemaDef.shuttles.type));
+    assert.equal(schemaDef.shuttles.type[0], missionMod.MissionShuttleSchema);
+    assert.deepEqual(missionMod.MissionShuttleSchema.options, { _id: false });
+    assert.deepEqual(missionMod.MissionShuttleSchema.def, {
+        shuttle: { type: String, required: true, trim: true },
+        pilot1: { type: String, required: false, default: '', trim: true },
+        pilot2: { type: String, required: false, default: '', trim: true },
+    });
+});
+
+test('POST /api/missions/new persists multi-shuttle entries and defaults omitted/null shuttles to empty array', async () => {
+    const { routes, docs, emittedEvents, getAll } = createMissionTestHarness();
+
+    routes['POST /new']({
+        body: {
+            priority: 1,
+            creationtimestamp: 1000,
+            title: 'Multi-Shuttle Op',
+            shuttle: 'Apollo, Hermes',
+            pilot1: 'Lt. Vance',
+            pilot2: 'Ens. Kael',
+            shuttles: [
+                { shuttle: '  Apollo  ', pilot1: '  Lt. Vance  ', pilot2: '  Ens. Kael  ' },
+                { shuttle: 'Hermes', pilot1: 'Cmdr. Sol' },
+                { shuttle: 'Valkyrie', pilot1: null, pilot2: undefined },
+                { shuttle: '   ', pilot1: 'Ignored Blank' },
+            ],
+        },
+    }, {});
+
+    routes['POST /new']({
+        body: {
+            priority: 2,
+            creationtimestamp: 1001,
+            title: 'Legacy Client Mission',
+            shuttle: 'Apollo',
+            pilot1: 'Pilot One',
+        },
+    }, {});
+
+    routes['POST /new']({
+        body: {
+            priority: 3,
+            creationtimestamp: 1002,
+            title: 'Null Shuttles',
+            shuttles: null,
+        },
+    }, {});
+
+    assert.equal(docs[0].shuttle, 'Apollo, Hermes');
+    assert.equal(docs[0].pilot1, 'Lt. Vance');
+    assert.equal(docs[0].pilot2, 'Ens. Kael');
+    assert.deepEqual(docs[0].shuttles, [
+        { shuttle: 'Apollo', pilot1: 'Lt. Vance', pilot2: 'Ens. Kael' },
+        { shuttle: 'Hermes', pilot1: 'Cmdr. Sol', pilot2: '' },
+        { shuttle: 'Valkyrie', pilot1: '', pilot2: '' },
+    ]);
+    assert.deepEqual(docs[1].shuttles, []);
+    assert.deepEqual(docs[2].shuttles, []);
+
+    const all = await getAll();
+    assert.deepEqual(all[0].shuttles, [
+        { shuttle: 'Apollo', pilot1: 'Lt. Vance', pilot2: 'Ens. Kael' },
+        { shuttle: 'Hermes', pilot1: 'Cmdr. Sol', pilot2: '' },
+        { shuttle: 'Valkyrie', pilot1: '', pilot2: '' },
+    ]);
+    assert.deepEqual(all[1].shuttles, []);
+    assert.deepEqual(all[2].shuttles, []);
+    assert.equal(emittedEvents.length, 3);
+    assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
+});
+
+test('POST and PUT /api/missions/update update, clear, and preserve shuttles when omitted', async () => {
+    const { routes, docs, emittedEvents, postUpdate, putUpdate, getAll } = createMissionTestHarness();
+
+    routes['POST /new']({
+        body: {
+            priority: 1,
+            creationtimestamp: 1000,
+            title: 'Convoy',
+            shuttle: 'Apollo, Hermes',
+            pilot1: 'Pilot A',
+            pilot2: '',
+            shuttles: [
+                { shuttle: 'Apollo', pilot1: 'Pilot A', pilot2: '' },
+                { shuttle: 'Hermes', pilot1: 'Pilot B', pilot2: 'Pilot C' },
+            ],
+        },
+    }, {});
+
+    // Omitting shuttles (older client) preserves existing entries
+    await postUpdate({ _id: 1, title: 'Convoy Renamed' });
+    assert.equal(docs[0].shuttles.length, 2);
+    assert.equal(docs[0].shuttles[1].pilot2, 'Pilot C');
+
+    // Sending undefined preserves existing entries
+    await postUpdate({ _id: 1, shuttles: undefined });
+    assert.equal(docs[0].shuttles.length, 2);
+
+    // Updating shuttles via PUT /api/missions/update replaces array with normalized entries
+    await putUpdate({
+        _id: 1,
+        shuttle: 'Valkyrie, Athena',
+        pilot1: 'Cmdr. Nova',
+        pilot2: 'Lt. Reed',
+        shuttles: [
+            { shuttle: '  Valkyrie  ', pilot1: '  Cmdr. Nova  ', pilot2: '  Lt. Reed  ' },
+            { shuttle: 'Athena', pilot1: null },
+        ],
+    });
+    assert.equal(docs[0].shuttle, 'Valkyrie, Athena');
+    assert.equal(docs[0].pilot1, 'Cmdr. Nova');
+    assert.equal(docs[0].pilot2, 'Lt. Reed');
+    assert.deepEqual(docs[0].shuttles, [
+        { shuttle: 'Valkyrie', pilot1: 'Cmdr. Nova', pilot2: 'Lt. Reed' },
+        { shuttle: 'Athena', pilot1: '', pilot2: '' },
+    ]);
+
+    // Clearing shuttles via empty array []
+    await postUpdate({ _id: 1, shuttle: 'On Foot', pilot1: '', pilot2: '', shuttles: [] });
+    assert.deepEqual(docs[0].shuttles, []);
+
+    // Re-set then clear via null
+    await putUpdate({
+        _id: 1,
+        shuttles: [{ shuttle: 'Apollo', pilot1: 'Pilot X' }],
+    });
+    assert.equal(docs[0].shuttles.length, 1);
+    await postUpdate({ _id: 1, shuttles: null });
+    assert.deepEqual(docs[0].shuttles, []);
+
+    const all = await getAll();
+    assert.deepEqual(all[0].shuttles, []);
     assert.equal(emittedEvents.length, 7);
     assert.ok(emittedEvents.every((ev) => ev === 'MissionUpdate'));
 });

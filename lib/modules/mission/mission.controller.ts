@@ -1,4 +1,4 @@
-import Mission from "../../bin/models/mission";
+import Mission, { IMissionShuttle } from "../../bin/models/mission";
 import { Server } from '../../bin/server';
 import { MOCKMISSIONS } from '../../bin/data/mockmissions';
 import { SOCKET_MISSION_UPDATE } from "../../shared/constants.sockets";
@@ -10,6 +10,28 @@ const normalizeOptionalString = (value: any): string => {
         return value.trim();
     }
     return value ?? '';
+};
+
+const normalizeShuttles = (value: any): IMissionShuttle[] => {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    const normalized: IMissionShuttle[] = [];
+    for (const entry of value) {
+        if (!entry || typeof entry !== 'object') {
+            continue;
+        }
+        const shuttle = normalizeOptionalString(entry.shuttle);
+        if (!shuttle) {
+            continue;
+        }
+        normalized.push({
+            shuttle,
+            pilot1: normalizeOptionalString(entry.pilot1),
+            pilot2: normalizeOptionalString(entry.pilot2),
+        });
+    }
+    return normalized;
 };
 
 const parseReturnedTime = (value: any): Date | null => {
@@ -43,6 +65,7 @@ export class MissionController {
             iccMissionCode: normalizeOptionalString(missions?.iccMissionCode),
             pilot1: normalizeOptionalString(missions?.pilot1),
             pilot2: normalizeOptionalString(missions?.pilot2),
+            shuttles: normalizeShuttles(missions?.shuttles),
             returnedTime: parseReturnedTime(missions?.returnedTime),
         });
         newMission.save(() => {
@@ -72,6 +95,18 @@ export class MissionController {
                 } else {
                     changes[field] = normalizeOptionalString(changes[field]);
                 }
+            }
+        }
+
+        if (Object.prototype.hasOwnProperty.call(changes, 'shuttles')) {
+            if (changes.shuttles === undefined) {
+                delete changes.shuttles;
+            } else if (changes.shuttles === null) {
+                changes.shuttles = [];
+            } else if (Array.isArray(changes.shuttles)) {
+                changes.shuttles = normalizeShuttles(changes.shuttles);
+            } else {
+                delete changes.shuttles;
             }
         }
 

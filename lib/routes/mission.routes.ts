@@ -17,9 +17,12 @@ export class MissionRoutes {
             missionController.deleteMission(req.body);
         });
 
-        router.route('/update').post((req, res) => {
+        const handleUpdateMission = (req, res) => {
             missionController.updateMission(req.body);
-        });
+        };
+
+        router.route('/update').post(handleUpdateMission);
+        router.route('/update').put(handleUpdateMission);
 
         console.log('[RO] ..Mission Routes added.');
         return router;
